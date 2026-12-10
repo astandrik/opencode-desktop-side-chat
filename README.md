@@ -7,10 +7,12 @@ This is an unofficial derivative of [ben-petlach's Desktop Side Chat](https://gi
 ## Install
 
 ```sh
-opencode plugin add 'github:astandrik/opencode-desktop-side-chat#v0.2.16-local.1'
+opencode plugin add github:astandrik/opencode-desktop-side-chat
 ```
 
-The tag includes both compiled entrypoints in `dist/`. If you already use a local copy or the upstream plugin, keep only one configured: both use the same plugin ID.
+Both compiled entrypoints are in `dist/`. The bare GitHub spec stays on the installed revision until you run `opencode plugin update`. For a fully pinned installation, append `#` and the full commit SHA. If you already use a local copy or the upstream plugin, keep only one configured: both use the same plugin ID.
+
+The `v0.2.16-local.1` tag preserves the originally tested local package. Use it as a local checkout, or use the command above for a GitHub install: OpenCode 2.5.0 tries to rebuild Git packages that name their development script `build`, as that first snapshot did.
 
 ## Use
 
@@ -35,7 +37,7 @@ From a checkout, with Node.js 24:
 npm ci --legacy-peer-deps --ignore-scripts
 npm run check
 node --conditions=browser --test test/*.test.ts
-npm run build
+npm run bundle
 ```
 
 ## License and credits

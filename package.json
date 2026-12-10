@@ -9,7 +9,7 @@
     "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "scripts": {
-    "build": "vite build && vite build -c vite.server.config.ts",
+    "bundle": "vite build && vite build -c vite.server.config.ts",
     "check": "tsc --noEmit"
   },
   "devDependencies": {
