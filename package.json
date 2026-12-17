@@ -1,16 +1,24 @@
 {
   "name": "opencode-desktop-side-chat",
-  "version": "0.2.16-local.2",
+  "version": "1.1.1",
   "private": true,
+  "description": "Side conversations with an independent composer and opt-in live history for OpenCode Desktop.",
+  "repository": "github:astandrik/opencode-desktop-side-chat",
   "license": "MIT",
   "type": "module",
+  "files": [
+    "dist/server.js",
+    "gui",
+    "NOTICE"
+  ],
   "exports": {
     ".": "./dist/server.js",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "scripts": {
-    "bundle": "vite build && vite build -c vite.server.config.ts",
-    "check": "tsc --noEmit"
+    "bundle": "vite build -c vite.server.config.ts",
+    "check": "tsc --noEmit",
+    "test": "node --conditions=browser --test test/*.test.ts test/*.test.cjs"
   },
   "devDependencies": {
     "@opencode/plugin": "2.3.2",
