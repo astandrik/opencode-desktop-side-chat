@@ -1,6 +1,6 @@
 id = "side-chat-desktop"
 name = "Side Chat · Desktop"
-version = "1.1.1"
+version = "1.1.2"
 contract = "1.21"
 description = "Independent side conversations, linked to the active chat. Live history is opt-in."
 capabilities = ["server-write"]

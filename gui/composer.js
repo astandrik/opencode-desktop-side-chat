@@ -212,7 +212,7 @@ function composer(ctx, env) {
     }
 
     async function suggest(state, manual) {
-        if (!visible(state) || state.busy || state.editor.Text() || state.suggesting || state.chat.items.length) return
+        if (!visible(state) || state.difference || state.busy || state.editor.Text() || state.suggesting || state.chat.items.length) return
         const answer = [...state.rows].reverse().find(r => r.msg?.type === "assistant" && r.text)
         if (!answer || (!manual && state.suggested === answer.id)) return
         const selected = model(state)
@@ -303,7 +303,8 @@ function composer(ctx, env) {
                 button("side-effort", selected.variant || "Default", () => effort(state), locked, { help: "Reasoning effort" }),
                 ui.spacer(),
                 button("send", state.busy ? "Stop" : "Send", state.busy ? actions.stop : actions.send,
-                    state.saving || (!state.busy && !editor.Text().trim() && !chips.length), { variant: "primary", loading: state.saving }),
+                    state.saving || (!state.busy && (Boolean(state.difference) || (!editor.Text().trim() && !chips.length))),
+                    { variant: "primary", loading: state.saving }),
             ]),
         ])
     }

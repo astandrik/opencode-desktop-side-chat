@@ -55,7 +55,11 @@ module.exports = plugin.defineWindow(ctx => {
 
     function report(state, error) {
         if (current(state)) {
-            state.error = error?.message || "Side chat unavailable."
+            if (error?.name === "SideChatSettingsChanged") {
+                state.difference = error.message
+                state.error = ""
+                schedule(state)
+            } else state.error = error?.message || "Side chat unavailable."
             refresh()
         }
     }
@@ -96,7 +100,7 @@ module.exports = plugin.defineWindow(ctx => {
 
     function earlier(state) {
         return perform(state, async api => {
-            await api.verify()
+            await api.linked()
             const page = await api.page(api.path(state.chat.id) + "/message", state.older, 60)
             const seen = new Set(state.messages.map(m => m.id))
             state.older = page.next
@@ -107,13 +111,21 @@ module.exports = plugin.defineWindow(ctx => {
     async function reload(state, api) {
         if (!state.chat.id) return
         const version = ++state.readVersion
-        const { side } = await api.verify()
+        const { side, difference } = await api.linked()
+        if (version !== state.readVersion) return
+        state.difference = difference
+        if (difference) {
+            state.propose = false
+            state.proposal = ""
+            state.suggestVersion++
+        }
+        refresh()
         const [workers, live] = await Promise.all([
             api.descendants(side.id), api.access().catch(() => null),
         ])
         const ids = [side.id, ...workers.map(w => w.id)]
         const [busy, needs] = await Promise.all([
-            api.request("GET", "/api/session/active"), controls.pending(api, ids),
+            api.request("GET", "/api/session/active"), api.pending(ids),
             recent(state, api, version),
         ])
         if (version !== state.readVersion) return
@@ -127,7 +139,7 @@ module.exports = plugin.defineWindow(ctx => {
         state.error = ""
         for (const id of ids) parents.set(`${state.server}:${id}`, state)
         refresh()
-        if (state.propose && !state.busy && !state.permissions.length && !state.forms.length && visible(state)) {
+        if (!difference && state.propose && !state.busy && !state.permissions.length && !state.forms.length && visible(state)) {
             state.propose = false
             if (prefs(state).followups) task.spawn(() => draft.suggest(state, false).catch(e => report(state, e)))
         }
@@ -168,7 +180,7 @@ module.exports = plugin.defineWindow(ctx => {
             chat: { ...chat, draft: chat.draft || "", items: [...(chat.items || [])] },
             messages: [], rows: [], workers: [], permissions: [], forms: [], expanded: new Set(), running: new Set(),
             choices: [], index: 0, searchVersion: 0, suggestVersion: 0, readVersion: 0, timelineVersion: 0,
-            busy: false, saving: false, unread: false, error: "", access: null,
+            busy: false, saving: false, unread: false, error: "", difference: "", access: null, visit: 0,
         }
         states.set(key, state)
         if (chat.id) parents.set(`${s.serverId}:${chat.id}`, state)
@@ -207,6 +219,7 @@ module.exports = plugin.defineWindow(ctx => {
         const key = keyOf(s.serverId, s.id, chat.key)
         let state = states.get(key)
         if (!state || state.directory !== s.directory) state = createState(s, chat)
+        if (active !== state) state.visit++
         active = state
         state.unread = false
         save(state)
@@ -278,7 +291,8 @@ module.exports = plugin.defineWindow(ctx => {
             save(state)
         }
         const path = api.path(chat.id)
-        if (!chat.ready) {
+        const needsSetup = !chat.ready
+        if (needsSetup) {
             await api.request("PATCH", path, { archived: true })
             const snapshot = await context.overview(api, main, null)
             await api.request("PUT", `/api/experimental/session/${api.encode(chat.id)}/instructions/entries/desktop-side-chat-context`,
@@ -288,13 +302,15 @@ module.exports = plugin.defineWindow(ctx => {
             state.access = false
             save(state)
         }
-        if (side && (side.model?.id !== model.id || side.model?.providerID !== model.providerID ||
-            side.model?.variant !== model.variant)) await api.request("POST", path + "/model", { model })
+        const switchModel = side && (side.model?.id !== model.id || side.model?.providerID !== model.providerID ||
+            side.model?.variant !== model.variant)
+        if (switchModel) await api.request("POST", path + "/model", { model })
+        if (needsSetup || switchModel) await api.verify()
         return path
     }
 
     async function send(state) {
-        if (!visible(state) || state.busy || state.saving) return
+        if (!visible(state) || state.busy || state.saving || state.difference) return
         const { editor, chat } = state
         const text = editor.Text()
         const items = [...chat.items]
@@ -336,6 +352,7 @@ module.exports = plugin.defineWindow(ctx => {
             const { main } = await api.verify()
             const { cursor, context: delta, reset } = await context.overview(api, main, state.chat.cursor)
             if (!delta.main.length && !reset) return Toast.Info("Already up to date")
+            await api.verify()
             const queued = await api.request("POST", api.path(state.chat.id) + "/synthetic", {
                 text: `Main chat update:\n${JSON.stringify(delta)}`, description: "Main chat context updated",
                 metadata: { desktopSideChatUpdate: true }, resume: false,
@@ -348,7 +365,7 @@ module.exports = plugin.defineWindow(ctx => {
     }
     function share(state) {
         return perform(state, async api => {
-            await api.verify()
+            await api.linked()
             const text = context.share(await api.history(state.chat.id))
             if (!visible(state) || !text || !Composer.Quotable()) throw new Error("Cannot insert into the main draft.")
             Composer.InsertText((Composer.Text() ? "\n\n" : "") + text + "\n\n")
@@ -366,8 +383,27 @@ module.exports = plugin.defineWindow(ctx => {
                     confirmLabel: "Allow live history", cancelLabel: "Cancel",
                 })
                 if (!yes || !visible(state)) return
+                await api.verify()
             }
             state.access = await api.access(!enabled)
+        })
+    }
+
+    function matchMain(state) {
+        return perform(state, async api => {
+            const visit = state.visit
+            const here = () => visible(state) && state.visit === visit
+            let result
+            try {
+                result = await api.matchMain(controls.confirmSettings, here)
+            } catch (error) {
+                if (!here()) return
+                await reload(state, api)
+                throw error
+            }
+            if (!here() || result === "cancelled") return
+            await reload(state, api)
+            if (here() && !state.difference) Toast.Success("Side chat ready", "Your draft has not been sent.")
         })
     }
 
@@ -376,6 +412,10 @@ module.exports = plugin.defineWindow(ctx => {
         if (!data) return
         const id = data.sessionID || data.form?.sessionID
         const server = event.serverId || Sessions.Routed()?.serverId
+        if (event.type === "session.agent.selected" || event.type === "session.permissions") {
+            if (active?.server === server && id && (id === active.parent || id === active.chat.id)) schedule(active)
+            return
+        }
         const owner = event.type === "session.created" ? data.parentID : id
         const state = parents.get(`${server}:${owner}`)
         if (!state) return
@@ -407,7 +447,8 @@ module.exports = plugin.defineWindow(ctx => {
         schedule(state)
     }
     for (const name of ["session.text.", "session.execution.", "session.step.ended", "session.tool.called",
-        "session.created", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled"]) {
+        "session.created", "session.agent.selected", "session.permissions", "permission.asked", "permission.replied",
+        "form.created", "form.replied", "form.cancelled"]) {
         Server.OnEvent(name, { server: "*" }).Connect(onEvent)
     }
     Sessions.RoutedChanged.Connect(() => {
@@ -498,6 +539,8 @@ module.exports = plugin.defineWindow(ctx => {
             const chat = state.chat
             const locked = state.saving
             const busy = state.busy || locked
+            const different = Boolean(state.difference)
+            const pending = state.permissions.length || state.forms.length
             const info = usage(state, Models, I18n)
             function run(fn) {
                 if (!visible(state)) return
@@ -521,20 +564,32 @@ module.exports = plugin.defineWindow(ctx => {
                     !!chat.id && action("Open chat", () => Tabs.Open({ server: state.server, sessionId: chat.id, focus: true })),
                 ]),
                 !!chat.id && ui.row({ key: "actions", w: "full", gap: 2, wrap: true }, [
-                    action("Update from main", () => update(state), busy),
+                    action("Update from main", () => update(state), busy || different),
                     action("Share draft", () => share(state), busy, "Insert into the main draft without sending"),
-                    action(state.access ? "Revoke live history" : "Allow live history", () => toggleAccess(state), state.busy && !state.access),
+                    action(state.access ? "Revoke live history" : "Allow live history", () => toggleAccess(state), (state.busy || different) && !state.access),
                 ]),
                 ui.divider({ key: "divider" }),
                 view.Memo(`history-${state.key}`, `${state.timelineVersion}:${state.pendingUpdate}:${state.saving}:${state.busy}:${props.width}`,
                     () => timeline(ctx, view, state, () => { state.timelineVersion++; refresh() },
                         text => run(() => draft.quote(state, text)), () => run(() => earlier(state)))),
                 controls.render(view, state, actions),
+                different && ui.col({ key: "settings-changed", w: "full", gap: 7, pad: 10, radius: 8, fill: "surface-1" }, [
+                    ui.text(state.difference, { size: 13, weight: "medium", wrap: true }),
+                    ui.text(state.access ? "Revoke live history before changing settings." :
+                        state.busy || pending ? "Open the pending requests or stop the run first." :
+                        "Review the main chat settings to continue here. Your draft will be kept.",
+                    { size: 12, color: "text-weak", wrap: true }),
+                    ui.row({ gap: 6, wrap: true }, [
+                        ui.button({ key: "sync-settings", text: "Review settings", size: "small", variant: "primary",
+                            disabled: Boolean(busy || pending || state.access), onPress: view.Handler(() => run(() => matchMain(state))) }),
+                        action("Recheck", () => schedule(state)),
+                    ]),
+                ]),
                 !!state.error && ui.row({ key: "error", w: "full", align: "center" }, [
                     ui.text(state.error, { grow: 1, shrink: true, color: "status-danger", wrap: true, size: 12 }),
                     !!chat.id && action("Retry", () => schedule(state)),
                 ]),
-                !!chat.id && ui.row({ key: "followups", gap: 6, align: "center" }, [
+                !!chat.id && !different && ui.row({ key: "followups", gap: 6, align: "center" }, [
                     action("Suggest next", () => draft.suggest(state, true), busy || !!state.suggesting || !!state.editor.Text()),
                     ui.text("Auto", { size: 11, color: "text-weak" }),
                     ui.switch({ key: "auto-side", checked: !!prefs(state).followups, label: "Suggest after replies in side chats",

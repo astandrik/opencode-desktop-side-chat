@@ -50,15 +50,41 @@ function requests(ctx, env) {
     const { visible, perform, reload } = env
     const open = (state, id) => Tabs.Open({ server: state.server, sessionId: id, focus: true })
 
-    async function pending(api, ids) {
-        const permissions = [], forms = []
-        for (const id of ids) {
-            const path = api.path(id)
-            const [p, f] = await Promise.all([api.request("GET", path + "/permission"), api.request("GET", path + "/form")])
-            permissions.push(...(p || []).filter(r => r.sessionID === id))
-            forms.push(...(f || []).filter(r => r.sessionID === id))
-        }
-        return { permissions, forms }
+    // The host's standard confirmation body does not scroll. A long rule list
+    // must not push the confirmation buttons outside the window.
+    let review = null
+    function finishReview(accepted) {
+        const pending = review
+        review = null
+        pending?.resolve(accepted)
+    }
+    ctx.AddDialog({
+        id: "settings-review", title: "Apply main chat settings?", size: "normal",
+        onDismiss: () => finishReview(false),
+        render: view => {
+            if (!review) return null
+            function decide(accepted) {
+                finishReview(accepted)
+                Dialog.Close()
+            }
+            return ui.col({ w: "full", pad: 16, gap: 14 }, [
+                ui.text("Apply main chat settings?", { size: 15, weight: "semibold" }),
+                ui.col({ w: "full", maxH: 280, scrollY: true }, [
+                    ui.text(review.body, { w: "full", size: 13, lineHeight: 20, wrap: true, selectable: true }),
+                ]),
+                ui.row({ w: "full", justify: "end", gap: 8 }, [
+                    ui.button({ key: "cancel-settings", text: "Cancel", variant: "ghost", onPress: view.Handler(() => decide(false)) }),
+                    ui.button({ key: "apply-settings", text: "Apply to side chat", variant: "primary", onPress: view.Handler(() => decide(true)) }),
+                ]),
+            ])
+        },
+    })
+    function confirmSettings(body) {
+        if (review || Dialog.AnyOpen()) return Promise.resolve(false)
+        return new Promise(resolve => {
+            review = { body, resolve }
+            Dialog.Open("settings-review")
+        })
     }
 
     function decide(state, request, decision) {
@@ -125,18 +151,19 @@ function requests(ctx, env) {
         }
         for (const r of state.permissions) {
             card(r.id, `${owner(r.sessionID)} · ${r.action}`, [r.message, ...r.resources].filter(Boolean).join("\n"), [
-                action("Reject", () => decide(state, r, "reject")),
-                action("Allow once", () => decide(state, r, "once")),
+                !state.difference && action("Reject", () => decide(state, r, "reject")),
+                !state.difference && action("Allow once", () => decide(state, r, "once")),
                 action("Open", () => open(state, r.sessionID)),
             ])
         }
         for (const form of state.forms) {
             card(form.id, `${owner(form.sessionID)} · ${form.title}`, form.fields.map(f => f.title).join(" · "), [
-                action("Answer", () => respond(state, form, false)), action("Skip", () => respond(state, form, true)),
+                !state.difference && action("Answer", () => respond(state, form, false)),
+                !state.difference && action("Skip", () => respond(state, form, true)),
                 action("Open form", () => open(state, form.sessionID)),
             ])
         }
-        if (state.workers.length) {
+        if (state.workers.length && !state.difference) {
             const count = state.workers.filter(w => w.running).length
             nodes.push(action(`${state.showWorkers ? "▾" : "▸"} Workers (${state.workers.length}) · ${count} running`, () => {
                 state.showWorkers = !state.showWorkers
@@ -153,7 +180,7 @@ function requests(ctx, env) {
         if (!nodes.length) return null
         return ui.col({ key: "attention", w: "full", gap: 6, maxH: state.showWorkers ? 304 : 210, scrollY: true }, nodes)
     }
-    return { pending, render }
+    return { render, confirmSettings }
 }
 
 module.exports = { requests, askField }

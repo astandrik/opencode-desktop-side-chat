@@ -100,19 +100,41 @@ function share(messages) {
         "<side-conversation>", ...content, "</side-conversation>"].join("\n\n")
 }
 
-function checkLink(main, side, chatID) {
+function settingsOf(session) {
+    const rules = session.permissions ?? []
+    if (!Array.isArray(rules) || !rules.every(rule => typeof rule?.action === "string" &&
+        typeof rule.resource === "string" && ["allow", "ask", "deny"].includes(rule.effect))) {
+        throw new Error("Cannot verify the session permission rules.")
+    }
+    // Order is significant: the last matching rule wins.
+    return {
+        agent: session.agent ?? null,
+        permissions: rules.map(({ action, resource, effect }) => ({ action, resource, effect })),
+    }
+}
+
+function inspectLink(main, side, chatID) {
     if (!main.agent || main.metadata?.desktopSideChatParent || !chatID || !side.id ||
         side.id === main.id || side.parentID || side.fork || side.metadata?.desktopSideChatParent !== main.id ||
         side.metadata?.desktopSideChatID !== chatID || side.projectID !== main.projectID ||
         side.location?.directory !== main.location.directory) {
         throw new Error("The side conversation is no longer linked. Start a new side chat.")
     }
-    const a = main.permissions || []
-    const b = side.permissions || []
-    if (main.agent !== side.agent || a.length !== b.length || !a.every((rule, i) =>
-        rule.action === b[i].action && rule.resource === b[i].resource && rule.effect === b[i].effect)) {
-        throw new Error("The agent or permissions changed. Start a new side chat.")
+    const a = settingsOf(main)
+    const b = settingsOf(side)
+    const differences = []
+    if (a.agent !== b.agent) differences.push(`Side agent: ${b.agent || "default"}. Main agent: ${a.agent}.`)
+    if (JSON.stringify(a.permissions) !== JSON.stringify(b.permissions)) differences.push("Session permissions differ.")
+    return differences.join(" ")
+}
+
+function checkLink(main, side, chatID) {
+    const difference = inspectLink(main, side, chatID)
+    if (difference) {
+        const error = new Error(difference)
+        error.name = "SideChatSettingsChanged"
+        throw error
     }
 }
 
-module.exports = { lines, overview, share, checkLink }
+module.exports = { lines, overview, share, checkLink, inspectLink, settingsOf }
